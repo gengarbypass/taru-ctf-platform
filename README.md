@@ -1,4 +1,4 @@
-# 蓝域 CTF
+# Taru CTF
 
 蓝白配色的 PC 端 CTF 平台。通过 `/login` 统一登录，按账号权限进入比赛首页或赛事工作台。
 
@@ -33,8 +33,8 @@
 使用带公网 IPv4 或弹性公网 IP（EIP）的 Linux ECS。实例能访问 GitHub 和镜像源后，在服务器上运行下面的命令。私有仓库可使用已授权的 SSH 克隆地址。
 
 ```bash
-git clone https://github.com/gengarbypass/ctf-platform-ssx.git
-cd ctf-platform-ssx
+git clone https://github.com/gengarbypass/taru-ctf-platform.git
+cd taru-ctf-platform
 sudo bash deploy.sh
 ```
 
