@@ -233,3 +233,22 @@ if (editor) {
   editor.addEventListener("input", updateBrand);
   editor.addEventListener("change", updateBrand);
 }
+
+if ("IntersectionObserver" in window) {
+  const observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (isIntersecting) {
+        target.classList.replace("arena-before-entry", "arena-in-view");
+        observer.unobserve(target);
+      } else {
+        target.classList.add("arena-before-entry");
+      }
+    }
+  });
+  // Observe outer panels and stable scoreboard containers so live updates never replay the entrance.
+  const sections = document.querySelectorAll(
+    ".arena-main :is(.arena-hero, .arena-panel):not(.arena-panel *), .arena-entry-form, " +
+    "#ctf-scoreboard :is(.sb-hero, [data-board-round-panel], [data-board-content])"
+  );
+  sections.forEach(section => observer.observe(section));
+}
