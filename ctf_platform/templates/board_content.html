@@ -1,31 +1,63 @@
-{%- macro trophy(rank, compact=false) -%}
-  <span class="sb-trophy {{ ['gold','silver','bronze'][rank-1] }}{% if compact %} compact{% endif %}" role="img" aria-label="{{ ['金色奖杯','银色奖杯','铜色奖杯'][rank-1] }}"><span class="sb-cup" aria-hidden="true"><i></i><b></b></span></span>
-{%- endmacro -%}
 {%- macro score(value) -%}<b data-sb-value="{{ value }}">{{ '{:,}'.format(value) }}</b>{%- endmacro -%}
 {%- macro shift() -%}<span class="sb-shift" data-sb-shift aria-label="名次无变化">—</span>{%- endmacro -%}
+{%- macro trophy(rank) -%}
+  <svg class="sb-medal" viewBox="0 0 56 60" role="img" aria-label="{{ ['金色奖杯','银色奖杯','铜色奖杯'][rank-1] }}">
+    <path class="sb-medal-face" d="m28 2 23 10v22c0 10-12 17-23 24C17 51 5 44 5 34V12Z"/>
+    <path class="sb-medal-line" d="m13 16 15-7 15 7M12 37c2 5 7 9 16 14 9-5 14-9 16-14"/>
+    <g fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M20 19h16l-1.5 8.5a6.6 6.6 0 0 1-13 0Z" fill="currentColor" fill-opacity=".2"/>
+      <path d="M20 21h-5c0 5 2 8 7 8m14-8h5c0 5-2 8-7 8m-6 5v5m-5 1h10"/>
+    </g>
+  </svg>
+{%- endmacro -%}
+{%- macro panel_header(title, symbol, detail='') -%}
+  <header class="sb-panel-header">
+    <h2><svg viewBox="0 0 24 24" class="sb-panel-icon" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      {% if symbol == 'teams' %}<path d="M3 20h18M5 16v-5h4v5m1.5 0V5h4v11m1.5 0V9h4v7"/>
+      {% elif symbol == 'players' %}<circle cx="10" cy="8.5" r="3.2"/><path d="M3.5 19a6.5 6.5 0 0 1 13 0M16 5.8a3 3 0 0 1 0 5.4m1 2.6a5.6 5.6 0 0 1 3.5 5.2"/>
+      {% else %}<path d="M2 12h5l3-7 4.2 14 3.1-7H22"/>{% endif %}
+    </svg>{{ title }}</h2>
+    {% if detail %}<small>{{ detail }}</small>{% endif %}
+  </header>
+{%- endmacro -%}
+{%- macro podium(rows) -%}
+  <section class="sb-podium" aria-label="领先队伍">
+    {% for team in rows[:3] %}
+      <div class="sb-podium-card place-{{ loop.index }}" data-sb-leader="{{ team.id }}">
+        {{ trophy(loop.index) }}
+        <div class="sb-podium-copy"><small>{{ ['第一名','第二名','第三名'][loop.index0] }}</small><strong title="{{ team.name }}">{{ team.name }}</strong></div>
+        <div class="sb-podium-score"><span>积分</span>{{ score(team.points) }}</div>
+      </div>
+    {% endfor %}
+  </section>
+{%- endmacro -%}
 {%- macro scores(rows, kind) -%}
-  <div class="sb-table-frame"><table class="sb-table {{ 'sb-table-round' if kind == 'round' }}" aria-label="队伍排名">
+  {% set best = rows[0].points %}
+  <div class="sb-table-frame" data-sb-scroll="teams" tabindex="0" role="region" aria-label="队伍排名列表"><table class="sb-table {{ 'sb-table-round' if kind == 'round' }}" aria-label="队伍排名">
     <thead><tr><th scope="col">名次</th><th scope="col">队伍</th>
       {% if kind == 'round' %}<th scope="col" class="sb-number-col">攻防</th><th scope="col" class="sb-number-col">加固</th><th scope="col" class="sb-number-col">可用性</th>
       {% else %}<th scope="col" class="sb-number-col">{{ '已解' if kind == 'puzzle' else '已获' }}</th>{% endif %}
       <th scope="col" class="sb-number-col">积分</th><th scope="col" class="sb-number-col">名次变化</th>
     </tr></thead>
-    <tbody>{% for team in rows %}{% set rank = loop.index %}<tr data-sb-team="{{ team.id }}" data-sb-rank="{{ rank }}"{% if rank <= 3 %} class="is-leading"{% endif %}>
-      <td><span class="sb-rank-badge">{% if rank <= 3 %}{{ trophy(rank, true) }}{% endif %}<span class="sb-rank">#{{ '%02d'|format(rank) }}</span></span></td>
-      <td><strong class="sb-name">{{ team.name }}</strong></td>
+    <tbody>{% for team in rows %}{% set rank = loop.index %}<tr data-sb-team="{{ team.id }}" data-sb-rank="{{ rank }}"{% if rank <= 3 %} class="is-leading place-{{ rank }}"{% endif %}>
+      <td><span class="sb-rank">{{ '%02d'|format(rank) }}</span></td>
+      <td><span class="sb-team-name"><i class="sb-team-mark tone-{{ team.id % 4 }}" aria-hidden="true">{{ team.name[:1]|upper }}</i><strong class="sb-name">{{ team.name }}</strong></span></td>
       {% if kind == 'round' %}<td class="sb-number-col">{{ team.attack }}</td><td class="sb-number-col">{{ team.defense }}</td><td class="sb-number-col">{{ team.uptime }}</td>
       {% else %}<td class="sb-number-col"><span class="sb-solve-count">{{ team.solved }} {{ '题' if kind == 'puzzle' else '个' }}</span></td>{% endif %}
-      <td class="sb-number-col">{{ score(team.points) }}</td><td class="sb-number-col">{{ shift() }}</td>
+      <td class="sb-number-col"><div class="sb-team-score">{{ score(team.points) }}<span class="sb-score-meter" aria-hidden="true"><i style="transform:scaleX({{ (team.points / best)|round(3) if best > 0 and team.points > 0 else 0 }})"></i></span></div></td>
+      <td class="sb-number-col">{{ shift() }}</td>
     </tr>{% endfor %}</tbody>
   </table></div>
 {%- endmacro -%}
 {%- macro feed(events, kind) -%}
-  <section class="sb-panel"><header class="sb-panel-header"><h2>{{ '解出动态' if kind == 'puzzle' else '突破动态' if kind == 'breach' else '本轮得分动态' }}</h2></header>
+  {% set title = '解出动态' if kind == 'puzzle' else '突破动态' if kind == 'breach' else '本轮得分动态' %}
+  <section class="sb-panel sb-events-panel">{{ panel_header(title, 'events', '最近 ' ~ events|length ~ ' 条' if events else '') }}
     {% if events %}
-      <ol class="sb-feed-list">{% for event in events %}{% set delta = event.delta if kind == 'round' else event.points %}
+      <ol class="sb-feed-list" data-sb-scroll="events" tabindex="0" aria-label="{{ title }}">{% for event in events %}{% set delta = event.delta if kind == 'round' else event.points %}
         <li class="sb-feed-item{% if loop.first %} is-latest{% endif %}" data-sb-event="{{ event.id }}">
+          <time>{{ local_time(event.occurred_at if kind == 'round' else event.submitted_at, '%H:%M:%S') }}</time>
           <div><strong>{{ event.team_name }}</strong><small>{{ event.reason if kind == 'round' else event.title }}</small></div>
-          <div class="sb-feed-numeric"><b class="sb-delta {{ 'gain' if delta > 0 else 'loss' }}">{{ signed(delta) }}</b><time>{{ local_time(event.occurred_at if kind == 'round' else event.submitted_at, '%H:%M:%S') }}</time></div>
+          <b class="sb-delta {{ 'gain' if delta > 0 else 'loss' if delta < 0 else '' }}">{{ signed(delta) }}</b>
         </li>
       {% endfor %}</ol>
     {% else %}<p class="sb-empty">暂无计分动态。</p>{% endif %}
@@ -33,18 +65,16 @@
 {%- endmacro -%}
 {%- macro players(rows, kind) -%}
   {% set title = '选手攻击/加固得分' if kind == 'round' else '选手得分排行' %}
-  <section class="sb-panel"><header class="sb-panel-header"><h2>{{ title }}</h2>{% if rows %}<small>TOP {{ rows|length }}</small>{% endif %}</header>
+  <section class="sb-panel sb-players-panel">{{ panel_header(title, 'players', 'TOP ' ~ rows|length if rows else '') }}
     {% if rows %}
-      <div class="sb-table-frame"><table class="sb-table" aria-label="{{ title if kind == 'round' else '选手个人得分排行' }}">
-        <thead><tr><th scope="col">名次</th><th scope="col">选手</th><th scope="col">队伍</th>
-          {% if kind == 'round' %}<th scope="col" class="sb-number-col">攻击/加固</th>
-          {% else %}<th scope="col" class="sb-number-col">{{ '已解' if kind == 'puzzle' else '已获' }}</th>{% endif %}
-          <th scope="col" class="sb-number-col">{{ '合计' if kind == 'round' else '积分' }}</th><th scope="col" class="sb-number-col">名次变化</th>
+      <div class="sb-table-frame" data-sb-scroll="players" tabindex="0" role="region" aria-label="{{ title }}列表"><table class="sb-table" aria-label="{{ title if kind == 'round' else '选手个人得分排行' }}">
+        <thead><tr><th scope="col">名次</th><th scope="col">选手 / 队伍</th>
+          <th scope="col" class="sb-number-col">{{ '攻击/加固' if kind == 'round' else '已解' if kind == 'puzzle' else '已获' }}</th>
+          <th scope="col" class="sb-number-col">{{ '合计' if kind == 'round' else '积分' }}</th><th scope="col" class="sb-number-col">变化</th>
         </tr></thead>
         <tbody>{% for player in rows %}<tr data-sb-player="{{ player.user_id }}-{{ player.team_id }}" data-sb-rank="{{ loop.index }}">
-          <td><span class="sb-rank">#{{ '%02d'|format(loop.index) }}</span></td>
-          <td><strong class="sb-name">{{ player.name }}</strong></td>
-          <td><span class="sb-player-team">{{ player.team_name }}</span></td>
+          <td><span class="sb-rank">{{ '%02d'|format(loop.index) }}</span></td>
+          <td><strong class="sb-name">{{ player.name }}</strong><small class="sb-player-team">{{ player.team_name }}</small></td>
           {% if kind == 'round' %}<td class="sb-number-col">{{ '{:,}'.format(player.attack) }} / {{ '{:,}'.format(player.defense) }}</td>
           {% else %}<td class="sb-number-col"><span class="sb-solve-count">{{ player.solved }} {{ '题' if kind == 'puzzle' else '个' }}</span></td>{% endif %}
           <td class="sb-number-col">{{ score(player.points) }}</td><td class="sb-number-col">{{ shift() }}</td>
@@ -56,9 +86,10 @@
 {% if timing.id is none %}
   <section class="sb-panel sb-empty-panel"><p class="sb-empty">当前没有开启的比赛。</p></section>
 {% else %}
+  {% if board.teams %}{{ podium(board.teams) }}{% endif %}
   <div class="sb-split">
     <section class="sb-panel sb-rank-panel">
-      <header class="sb-panel-header"><h2>队伍排名</h2><small>共 {{ board.teams|length }} 支队伍</small></header>
+      {{ panel_header('队伍排名', 'teams', '共 ' ~ board.teams|length ~ ' 支队伍') }}
       {% if board.teams %}{{ scores(board.teams, kind) }}{% else %}<p class="sb-empty">暂无参赛队伍。</p>{% endif %}
     </section>
     <div class="sb-split-aside">

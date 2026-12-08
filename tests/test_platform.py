@@ -1929,7 +1929,14 @@ class PlatformTest(unittest.TestCase):
         self.assertEqual(tuple(self.lookup("SELECT logo_id, home_background_id FROM site_settings")[0]), (logo_id, None))
         self.assertEqual(self.lookup("SELECT id FROM uploads WHERE id = ?", (replacement_id,)), [])
 
-    def test_scoreboards_have_independent_blue_white_layouts(self):
+    def test_scoreboards_show_the_live_leaders_and_mode_specific_panels(self):
+        backdrop_url = "/static/scoreboard-snow.webp"
+        with self.admin.get(backdrop_url) as backdrop:
+            self.assertEqual(backdrop.status_code, 200)
+            self.assertEqual(backdrop.mimetype, "image/webp")
+        empty = self.admin.get("/scoreboard/puzzle").get_data(as_text=True)
+        self.assertIn("当前没有开启的比赛", empty)
+        self.assertNotIn("data-sb-leader=", empty)
         contest_id = self.contest()
         for team in ("BlueFox", "NullByte", "PacketLab", "ZeroDay"):
             self.post(self.admin, "/manage/teams/new", contest_id=contest_id, name=team)
@@ -1940,15 +1947,27 @@ class PlatformTest(unittest.TestCase):
             self.post(self.admin, "/manage/teams/new", contest_id=contest_id, name=team)
         rounds = self.admin.get("/scoreboard/round").get_data(as_text=True)
         self.assertIsNone(self.admin.get("/api/scoreboard/puzzle").json["timing"]["id"])
-        for page in (puzzle, rounds):
+        contest_id = self.contest("蓝域杯 · 综合渗透", mode="breach")
+        for team in ("BlueFox", "NullByte", "PacketLab"):
+            self.post(self.admin, "/manage/teams/new", contest_id=contest_id, name=team)
+        breach = self.admin.get("/scoreboard/breach").get_data(as_text=True)
+        for page in (puzzle, breach, rounds):
+            self.assertIn(f'src="{backdrop_url}"', page)
             self.assertNotIn("解题模式", page)
             self.assertNotIn("AWDP", page)
             self.assertNotIn("<button", page)
             self.assertNotIn("<a ", page)
             self.assertNotIn("Asia/Shanghai", page)
             self.assertIn("队伍排名", page)
+            ranked = re.findall(r'data-sb-team="(\d+)"', page)
+            self.assertGreaterEqual(len(ranked), 3)
+            self.assertEqual(re.findall(r'data-sb-leader="(\d+)"', page), ranked[:3])
             for medal in ("金色奖杯", "银色奖杯", "铜色奖杯"):
                 self.assertIn(medal, page)
+        self.assertIn("突破动态", breach)
+        self.assertNotIn("data-board-round-panel", breach)
+        self.assertNotIn("data-board-round-panel", puzzle)
+        self.assertIn("data-board-round-panel", rounds)
         self.assertIn("选手得分排行", puzzle)
         self.assertIn("解出动态", puzzle)
         self.assertNotIn("服务状态", puzzle)
