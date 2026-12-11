@@ -16,7 +16,8 @@ from .domain import (
     CATEGORIES, CHALLENGE_TABLES, CONTEST_MODES, FormError, attack_pill, contest_schedule, contest_state,
     env_flag_value, flag_digest, flag_matches, login_required, local_time, obtained_pill, round_segments, text_field,
 )
-from .range import RangeError, remove_environment_instance, start_environment, stop_environment
+from .ports import FIRST_PORT, PORT_LIMIT, allocate_environment_port, available_environment_ports
+from .range import HostPortInUse, RangeError, remove_environment_instance, start_environment, stop_environment
 from .queries import (
     add_score, breach_player_rankings, breach_rankings, breach_records, flag_records, patch_records,
     puzzle_player_rankings, puzzle_rankings, rival_count, round_player_rankings, round_rankings, round_targets, round_trend,
@@ -348,6 +349,7 @@ def autostart_round_targets(app, contest_id):
                     "SELECT * FROM breach_environments WHERE contest_id = ?", (contest_id,),
                 )}
                 pending = []
+                free_ports = available_environment_ports(db)
                 for target in round_env_targets(db, contest_id):
                     flag_round = round_no if not target["flag_digest"] else 0
                     flag_ids = [flag["id"] for flag in target_flags(db, target["id"])]
@@ -361,10 +363,14 @@ def autostart_round_targets(app, contest_id):
                                 continue
                             if env["status"] == "error" and (env["stopped_at"] or 0) > now - AWDP_RETRY_SECONDS:
                                 continue
+                        port = env["host_port"] if env else None
+                        if (env is None or env["restart_requested"] or env["status"] in ("stopped", "error")
+                                or not FIRST_PORT <= (port or 0) < PORT_LIMIT):
+                            port = next(free_ports, None)
+                            if port is None:
+                                # Launch the reservations already made. The scheduler retries the rest.
+                                continue
                         if env:
-                            port = env["host_port"]
-                            if not port or env["restart_requested"] or env["status"] == "stopped":
-                                port = allocate_environment_port(db)
                             env_id, secret = env["id"], env["secret"]
                             db.execute(
                                 """UPDATE breach_environments SET status = 'starting', last_error = '',
@@ -373,7 +379,7 @@ def autostart_round_targets(app, contest_id):
                                 (flag_round, port, contest["end_at"], env_id),
                             )
                         else:
-                            port, secret = allocate_environment_port(db), secrets.token_hex(32)
+                            secret = secrets.token_hex(32)
                             env_id = db.execute(
                                 """INSERT INTO breach_environments
                                    (contest_id, team_id, puzzle_id, secret, flag_round, host_port, created_at, expires_at)
@@ -386,33 +392,29 @@ def autostart_round_targets(app, contest_id):
                 return
 
             def launch(item):
-                _, port, team, target, flag_env = item
-                try:
-                    with app.app_context():
-                        container_id, network_id = start_environment(
-                            contest=contest, team=team, image=target["env_image"], host_port=port,
-                            container_port=target["env_container_port"], flag_env=flag_env, puzzle_id=target["id"],
-                        )
-                except RangeError as error:
-                    return "", "", str(error)
-                return container_id, network_id, ""
+                env_id, port, team, target, flag_env = item
+                with app.app_context():
+                    return start_reserved_environment(
+                        get_db(), env_id, port, contest=contest, team=team, image=target["env_image"],
+                        container_port=target["env_container_port"], flag_env=flag_env, puzzle_id=target["id"],
+                    )
 
             with ThreadPoolExecutor(max_workers=min(4, len(pending))) as pool:
                 launches = {pool.submit(launch, item): item for item in pending}
                 for future in as_completed(launches):
                     env_id, _, team, target, _ = launches[future]
-                    container_id, network_id, error = future.result()
+                    port, container_id, network_id, error = future.result()
                     finished = int(time.time())
                     with transaction(db, write=True):
                         if error:
                             db.execute(
                                 """UPDATE breach_environments SET status = 'error', last_error = ?, stopped_at = ?
-                                   WHERE id = ? AND status = 'starting'""", (error, finished, env_id),
+                                   WHERE id = ? AND host_port = ? AND status = 'starting'""", (error, finished, env_id, port),
                             )
                             continue
                         updated = db.execute(
                             """UPDATE breach_environments SET status = 'running', container_id = ?, network_id = ?, started_at = ?
-                               WHERE id = ? AND status = 'starting'""", (container_id, network_id, finished, env_id),
+                               WHERE id = ? AND host_port = ? AND status = 'starting'""", (container_id, network_id, finished, env_id, port),
                         ).rowcount
                     if not updated:
                         stop_environment(contest_id, team["id"], target["id"], container_id=container_id)
@@ -504,19 +506,6 @@ def start_awdp_scheduler(app):
 @site.before_app_request
 def ensure_awdp_scheduler():
     start_awdp_scheduler(current_app._get_current_object())
-
-
-def allocate_environment_port(db):
-    """端口只增不发：每次分配全新端口并计入台账，重启换新端口且永不与历史端口重复。"""
-    taken = {row[0] for row in db.execute("SELECT host_port FROM breach_environments WHERE host_port IS NOT NULL")}
-    highest = db.execute(
-        "SELECT COALESCE(MAX(port), ?) FROM env_ports", (current_app.config["ENV_PORT_START"] - 1,),
-    ).fetchone()[0]
-    port = max(current_app.config["ENV_PORT_START"], highest + 1)
-    while port in taken and port < 65535:
-        port += 1
-    db.execute("INSERT OR IGNORE INTO env_ports (port, allocated_at) VALUES (?, ?)", (port, int(time.time())))
-    return port
 
 
 def close_puzzle_instance(db, environment, now):
@@ -617,16 +606,15 @@ def ensure_environment_row(db, *, contest, team, puzzle_id, now):
         "SELECT * FROM breach_environments WHERE contest_id = ? AND team_id = ? AND puzzle_id = ?",
         (contest["id"], team["id"], puzzle_id),
     ).fetchone()
-    if env and env["status"] == "running":
+    if env and env["status"] in ("starting", "running"):
         return None
     live_count = db.execute(
         "SELECT COUNT(*) FROM breach_environments WHERE contest_id = ? AND status IN ('starting', 'running')",
         (contest["id"],),
     ).fetchone()[0]
-    if live_count >= (contest["env_max"] or 20) and (env is None or env["status"] != "starting"):
+    if live_count >= (contest["env_max"] or 20):
         raise FormError("环境并发已达上限，请稍后重试或联系赛事人员。")
     secret = env["secret"] if env else secrets.token_hex(32)
-    # 每次重启都分配全新端口（永不复用历史端口）；secret 不变则 Flag 保持稳定
     port = allocate_environment_port(db)
     expires_at = now + (contest["env_ttl_minutes"] or 120) * 60
     if env:
@@ -644,15 +632,34 @@ def ensure_environment_row(db, *, contest, team, puzzle_id, now):
     return env_id, secret, port
 
 
+def start_reserved_environment(db, env_id, port, **options):
+    attempted = set()
+    while True:
+        try:
+            container_id, network_id = start_environment(host_port=port, **options)
+            return port, container_id, network_id, ""
+        except HostPortInUse:
+            attempted.add(port)
+        except RangeError as failure:
+            return port, "", "", str(failure)
+        try:
+            with transaction(db, write=True):
+                if not db.execute(
+                    "SELECT 1 FROM breach_environments WHERE id = ? AND host_port = ? AND status = 'starting'", (env_id, port),
+                ).fetchone():
+                    return port, "", "", "启动请求已取消。"
+                next_port = allocate_environment_port(db, exclude=attempted)
+                db.execute("UPDATE breach_environments SET host_port = ? WHERE id = ?", (next_port, env_id))
+            port = next_port
+        except FormError as failure:
+            return port, "", "", str(failure)
+
+
 def launch_environment(db, *, contest, team, env_id, puzzle_id, image, container_port, host_port, flag_env, now, done_url):
-    error, container_id, network_id = "", "", ""
-    try:
-        container_id, network_id = start_environment(
-            contest=contest, team=team, image=image, container_port=container_port,
-            host_port=host_port, flag_env=flag_env, puzzle_id=puzzle_id,
-        )
-    except RangeError as failure:
-        error = str(failure)
+    host_port, container_id, network_id, error = start_reserved_environment(
+        db, env_id, host_port, contest=contest, team=team, image=image,
+        container_port=container_port, flag_env=flag_env, puzzle_id=puzzle_id,
+    )
     with transaction(db, write=True):
         if error:
             db.execute(

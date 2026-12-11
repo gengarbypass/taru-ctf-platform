@@ -14,7 +14,7 @@
       {% if not g.team %}
         <div class="arena-detail-copy"><p>各队伍的靶机由平台在开赛后统一开启；加入比赛队伍后此处显示本队靶机地址。</p></div>
       {% elif not environment or environment.status == 'stopped' %}
-        <div class="arena-detail-copy"><p>当前靶机未运行。点击重启可分配新端口并启动本队靶机。</p></div>
+        <div class="arena-detail-copy"><p>当前靶机未运行。点击重启可分配空闲端口并启动本队靶机。</p></div>
         <form class="arena-actions" action="{{ url_for('site.start_target_environment', target_id=target.id) }}" method="post">
           {{ ui.csrf() }}<button class="arena-btn primary" type="submit">{{ ui.icon('plus') }}重启靶机</button>
         </form>
@@ -35,8 +35,8 @@
             {% endif %}
             <div><dt>状态</dt><dd>{{ ui.pill(env_statuses[environment.status], 'success') }}</dd></div>
           </dl>
-          {% if per_team %}<p>平台每回合沿用当前地址重建靶机并更新 Flag，容器内的临时改动随重建清空。同一回合手动重启会分配新端口并重新注入本回合 Flag。</p>
-          {% else %}<p>平台统一启动各队靶机。手动重启会分配新端口。</p>{% endif %}
+          {% if per_team %}<p>平台每回合沿用当前地址重建靶机并更新 Flag，容器内的临时改动随重建清空。同一回合手动重启会重新分配空闲端口并重新注入本回合 Flag。</p>
+          {% else %}<p>平台统一启动各队靶机。手动重启会重新分配空闲端口。</p>{% endif %}
         </div>
         <div class="arena-actions">
           <form action="{{ url_for('site.start_target_environment', target_id=target.id) }}" method="post">{{ ui.csrf() }}<button class="arena-btn" type="submit">重启靶机</button></form>

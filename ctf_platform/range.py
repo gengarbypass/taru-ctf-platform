@@ -5,13 +5,17 @@ CTF_ENV_DOCKER_URL 覆盖（如 Windows Docker Desktop 的 npipe 地址）。
 测试通过 app.config["RANGE_DOCKER_FACTORY"] 注入假客户端，避免真实 Docker 依赖。
 """
 import os
-from contextlib import suppress
+from contextlib import closing, suppress
 from ipaddress import IPv4Network
 
 from flask import current_app
 
 
 class RangeError(RuntimeError):
+    pass
+
+
+class HostPortInUse(RangeError):
     pass
 
 
@@ -22,6 +26,19 @@ def docker_client():
     import docker
     base_url = os.environ.get("CTF_ENV_DOCKER_URL", "unix:///var/run/docker.sock")
     return docker.DockerClient(base_url=base_url)
+
+
+def published_tcp_ports():
+    """Include ports published by other Docker workloads on the same host."""
+    try:
+        with closing(docker_client()) as client:
+            return {
+                binding["PublicPort"] for container in client.containers.list(sparse=True)
+                for binding in container.attrs.get("Ports") or ()
+                if binding.get("Type") == "tcp" and binding.get("PublicPort")
+            }
+    except Exception as error:
+        raise RangeError(f"无法查询 Docker 端口映射：{error}") from error
 
 
 def resource_name(contest_id, team_id, puzzle_id=0, *, network=False):
@@ -111,6 +128,8 @@ def start_environment(*, contest, team, image, container_port, host_port, flag_e
     flag_env 为注入容器的环境变量（按队派生的 Flag）；image 解题赛取赛题配置、
     综合渗透取比赛配置。
     """
+    from docker.errors import APIError
+
     name = resource_name(contest["id"], team["id"], puzzle_id)
     network_name = resource_name(contest["id"], team["id"], puzzle_id, network=True)
     try:
@@ -123,7 +142,7 @@ def start_environment(*, contest, team, image, container_port, host_port, flag_e
                 name=name,
                 detach=True,
                 network=network_name,
-                labels={"ctf.env": name},
+                labels={"ctf.env": name, "ctf.launch-network": network.id},
                 environment=dict(flag_env),
                 ports={f"{container_port}/tcp": host_port},
                 mem_limit=current_app.config["ENV_MEM_LIMIT"],
@@ -131,11 +150,20 @@ def start_environment(*, contest, team, image, container_port, host_port, flag_e
                 pids_limit=current_app.config["ENV_PIDS_LIMIT"],
             )
             return container.id, network.id
-        except Exception:
-            try:
+        except Exception as error:
+            # A failed Docker start can leave the newly created container attached to its network.
+            with suppress(Exception):
+                failed = client.containers.get(name)
+                if failed.labels.get("ctf.launch-network") == network.id:
+                    failed.remove(force=True)
+            with suppress(Exception):
                 network.remove()
-            except Exception:
-                pass
+            # Docker performs the final host bind, including collisions with non-Docker services.
+            if isinstance(error, APIError):
+                reason = str(error.explanation).lower()
+                bind_errors = ("port is already allocated", "address already in use", "port is already in use")
+                if any(message in reason for message in bind_errors):
+                    raise HostPortInUse(f"宿主机端口 {host_port} 已占用。") from error
             raise
     except RangeError:
         raise

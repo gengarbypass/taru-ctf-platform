@@ -204,7 +204,7 @@ CREATE TABLE IF NOT EXISTS breach_environments (
 
 CREATE UNIQUE INDEX IF NOT EXISTS one_env_port ON breach_environments(host_port) WHERE host_port IS NOT NULL;
 
--- 动态容器端口台账：记录每个曾分配过的端口，重启换新端口且永不与历史端口重复
+-- 动态容器端口台账，保留每个端口最近一次分配的时间。
 CREATE TABLE IF NOT EXISTS env_ports (
     port INTEGER PRIMARY KEY,
     allocated_at INTEGER NOT NULL

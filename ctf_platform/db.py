@@ -201,7 +201,7 @@ def prepare_schema(connection):
                 add_column(connection, "puzzles", "kind TEXT NOT NULL DEFAULT 'puzzle'")
                 add_column(connection, "patches", "target_id INTEGER")
             if 1 <= version <= 9:
-                # 动态容器端口台账：回填存量端口，之后重启换新端口且永不复用
+                # 为旧数据库回填已有的端口分配记录。
                 connection.execute(
                     """CREATE TABLE IF NOT EXISTS env_ports (
                         port INTEGER PRIMARY KEY,

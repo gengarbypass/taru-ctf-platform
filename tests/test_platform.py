@@ -51,6 +51,9 @@ class FakeDocker:
         self.containers = self.Containers(self.state)
         self.networks = self.Networks(self.state)
 
+    def close(self):
+        pass
+
     class Containers:
         def __init__(self, state):
             self.state = state
@@ -59,11 +62,17 @@ class FakeDocker:
             self.state["runs"].append({"image": image, **kwargs})
             return SimpleNamespace(id=f"cid-{len(self.state['runs'])}", status="running")
 
+        def list(self, *, sparse):
+            return [
+                SimpleNamespace(attrs={"Ports": [{"Type": "tcp", "PublicPort": port} for port in run.get("ports", {}).values()]})
+                for i, run in enumerate(self.state["runs"], 1) if f"cid-{i}" not in self.state["removed_containers"]
+            ]
+
         def get(self, identifier):
             for index, run in enumerate(self.state["runs"], start=1):
                 container_id = f"cid-{index}"
                 if container_id not in self.state["removed_containers"] and identifier in (run.get("name"), container_id):
-                    return SimpleNamespace(id=container_id, status="running", stop=lambda timeout=10: None,
+                    return SimpleNamespace(id=container_id, status="running", labels=run.get("labels", {}), stop=lambda timeout=10: None,
                                            remove=lambda force=False: self.state["removed_containers"].add(container_id))
             raise NotFound(identifier)
 
@@ -508,6 +517,86 @@ class PlatformTest(unittest.TestCase):
         self.assertEqual(len(set(subnets)), 54)
         self.assertTrue(all(subnet.endswith("/28") for subnet in subnets))
         self.assertEqual(len(fake.state["runs"]), 52)
+
+    def test_port_pool_wraps_legacy_history_and_reuses_a_stopped_row(self):
+        fake = FakeDocker()
+        self.app.config["RANGE_DOCKER_FACTORY"] = lambda: fake
+        contest_id = self.contest(mode="breach", env_image="example:1", env_container_port="80")
+        first, team_id = self.player(contest_id, "first", "First")
+        second, _ = self.player(contest_id, "second", "Second")
+        self.post(first, "/breach/env/start")
+        self.post(first, "/breach/env/stop")
+        with closing(connect(self.app.config["DATABASE"])) as db, transaction(db, write=True):
+            db.execute("DELETE FROM app_meta WHERE key = 'env_port_cursor'")
+            db.execute("INSERT INTO env_ports VALUES (10081, 1)")
+        self.post(second, "/breach/env/start")
+        self.assertIsNone(self.lookup("SELECT host_port FROM breach_environments WHERE team_id = ?", (team_id,))[0][0])
+        self.assertEqual(self.lookup("SELECT host_port FROM breach_environments WHERE status = 'running'")[0][0], 8400)
+        external = fake.containers.run("other", name="other-service", ports={"90/tcp": 8401})
+        self.post(first, "/breach/env/start")
+        self.assertEqual(self.lookup("SELECT host_port FROM breach_environments WHERE team_id = ?", (team_id,))[0][0], 8402)
+        self.assertEqual(fake.containers.get(external.id).status, "running")
+
+    def test_concurrent_environment_ports_cross_9999_with_distinct_reservations(self):
+        fake = FakeDocker()
+        self.app.config["RANGE_DOCKER_FACTORY"] = lambda: fake
+        contest_id = self.contest(mode="breach", env_image="example:1", env_container_port="80")
+        clients = [self.player(contest_id, name, name)[0] for name in ("alpha", "bravo")]
+        with closing(connect(self.app.config["DATABASE"])) as db:
+            db.execute("INSERT INTO env_ports VALUES (9998, 1)")
+        ready = Barrier(2)
+
+        def launch(client):
+            ready.wait(timeout=10)
+            self.post(client, "/breach/env/start")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(launch, clients))
+        self.assertEqual([r[0] for r in self.lookup("SELECT host_port FROM breach_environments WHERE status='running' ORDER BY host_port")],
+                         [8400, 9999])
+        self.assertEqual(self.lookup("SELECT value FROM app_meta WHERE key='env_port_cursor'")[0][0], "8400")
+
+    def test_port_pool_handles_host_bind_race_and_exhaustion(self):
+        fake = FakeDocker()
+        self.app.config["RANGE_DOCKER_FACTORY"] = lambda: fake
+        contest_id = self.contest(mode="breach", env_image="example:1", env_container_port="80")
+        player, _ = self.player(contest_id, "alpha", "Alpha")
+        with patch("ctf_platform.ports.published_tcp_ports", return_value=set(range(8400, 10000))):
+            page = self.post(player, "/breach/env/start", code=400).get_data(as_text=True)
+        self.assertIn("端口已全部占用", page)
+        self.assertFalse(self.lookup("SELECT port FROM env_ports"))
+        self.assertFalse(self.lookup("SELECT id FROM breach_environments"))
+
+        run = fake.containers.run
+        attempts = []
+
+        def bind(image, **kwargs):
+            port = kwargs["ports"]["80/tcp"]
+            attempts.append(port)
+            if port == 8400:
+                run(image, **kwargs)
+                raise APIError("bind failed", explanation="bind: address already in use")
+            return run(image, **kwargs)
+
+        with patch.object(fake.containers, "run", side_effect=bind):
+            self.post(player, "/breach/env/start")
+        self.assertEqual(attempts, [8400, 8401])
+        self.assertEqual(fake.state["removed_containers"], {"cid-1"})
+        self.assertEqual(tuple(self.lookup("SELECT status, host_port FROM breach_environments")[0]), ("running", 8401))
+
+    def test_awdp_keeps_partial_batch_when_the_port_pool_fills(self):
+        fake = FakeDocker()
+        self.app.config["RANGE_DOCKER_FACTORY"] = lambda: fake
+        contest_id = self.contest(mode="round", active=False)
+        self.awdp_target(contest_id, env_image="example:1")
+        for name in ("First", "Second"):
+            self.post(self.admin, "/manage/teams/new", contest_id=contest_id, name=name)
+        with patch("ctf_platform.ports.published_tcp_ports", return_value=set(range(8400, 9999))):
+            self.post(self.admin, f"/manage/contests/{contest_id}/activate")
+        self.assertEqual([tuple(r) for r in self.lookup("SELECT status,host_port FROM breach_environments")], [("running", 9999)])
+        with self.app.app_context():
+            sync_active_awdp(self.app)
+        self.assertEqual([r[0] for r in self.lookup("SELECT host_port FROM breach_environments ORDER BY host_port")], [8400, 9999])
 
     def test_breach_dynamic_environments(self):
         fake = FakeDocker()
